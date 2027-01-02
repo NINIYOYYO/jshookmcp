@@ -316,11 +316,12 @@ export class StealthScripts {
       const RGBA_STRIDE = 4;
 
       const applySinglePassLsbNoise = (data: Uint8ClampedArray): void => {
-        for (let i = 0; i + 2 < data.length; i += RGBA_STRIDE) {
-          data[i] = (data[i] ?? 0) ^ 1;
-          data[i + 1] = (data[i + 1] ?? 0) ^ 1;
-          data[i + 2] = (data[i + 2] ?? 0) ^ 1;
-        }
+        const noised = Uint8ClampedArray.from(data, (value, index) => {
+          const channel = index % RGBA_STRIDE;
+          const pixelStart = index - channel;
+          return channel < 3 && pixelStart + 2 < data.length ? value ^ 1 : value;
+        });
+        data.set(noised);
       };
 
       HTMLCanvasElement.prototype.toDataURL = function (...args) {
