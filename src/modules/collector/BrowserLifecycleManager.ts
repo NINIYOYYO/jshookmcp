@@ -440,7 +440,9 @@ export class BrowserLifecycleManager {
       this.browser = candidate;
       this.connectedToExistingBrowser = true;
       this.currentLaunchOptions = null;
-      candidate.on('disconnected', () => this.handleBrowserDisconnected(candidate));
+      candidate.on('disconnected', () => {
+        this.handleBrowserDisconnected(candidate);
+      });
       logger.success('Connected to existing browser successfully');
     } finally {
       release();
