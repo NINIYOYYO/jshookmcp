@@ -25,7 +25,7 @@ Binary instrumentation domain providing binary analysis, runtime instrumentation
 | Tool | Description |
 | --- | --- |
 | `binary_instrument_capabilities` | Report binary instrumentation backend availability. |
-| `frida_attach` | Attach Frida to a target and open a session. Defaults to the local device; pass device+host for USB/remote devices. On Android the frida process name is the App Label (not the package name) — use frida_list_processes and attach by pid to avoid name mismatches. |
+| `frida_attach` | Attach Frida to a target process and open a session. Defaults to local; pass device+host/id for USB/remote/id devices. On Android use frida_list_processes and attach by pid (App Label differs from package name). |
 | `frida_spawn` | Spawn a target through Frida for early instrumentation before normal execution. Until frida_resume succeeds, every tool call on a spawn session re-spawns the target (restarts the app on remote Android). |
 | `frida_enumerate_modules` | List loaded modules in an attached Frida session, with an isSystem tag and a summary (total/system/nonSystem). Use filter to focus on non-system modules for broker-vs-agent diffing. |
 | `ghidra_analyze` | Run Ghidra headless analysis on a native binary to extract the function list, import address table, export symbols, and printable strings — the first step in native reverse engineering before decompiling individual functions. |
