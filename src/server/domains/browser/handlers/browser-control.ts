@@ -560,7 +560,6 @@ export class BrowserControlHandlers {
   }
 
   private async handleBrowserLaunchInner(args: Record<string, unknown>): Promise<ToolResponse> {
-    let claimedLease: { alreadyOwned: boolean; totalOwners: number } | undefined;
     const sessionId = this.getCurrentSessionId() ?? '';
     try {
       const driver = this.parseBrowserDriver(args);
@@ -579,100 +578,89 @@ export class BrowserControlHandlers {
       }
 
       const launchRequest = this.parseChromeLaunchRequest(args);
-      try {
-        const launch = await this.deps.collector.launch(launchRequest);
-        // Claim immediately after a successful launch. Tab discovery and
-        // registry synchronization below can fail, so keep the claim in scope
-        // for rollback by the outer catch.
-        claimedLease = this.deps.sessionCoordinator?.claimBrowserLease(sessionId);
-        if (launch.action === 'relaunched') {
-          this.markMonitoringContextChanged('browser_launch_relaunch');
-        }
+      return await this.launchChromeWithFallback(launchRequest, sessionId);
+    } catch (error) {
+      return R.fail(error).json();
+    }
+  }
 
-        // Auto-select the first tab so page_navigate / page_evaluate work immediately after launch.
-        const { pages, claim, currentPage } = await this.finishLaunch(
-          'browser_launch',
-          sessionId,
-          claimedLease,
-        );
-
-        const status = await this.deps.collector.getStatus();
-
-        this.emitBrowserLaunched('launch');
-
-        return R.ok()
-          .merge({
-            driver: 'chrome',
-            message:
-              launch.action === 'relaunched'
-                ? 'Browser relaunched successfully'
-                : 'Browser launched successfully',
-            launchAction: launch.action,
-            relaunchReason: launch.reason ?? null,
-            v8NativeSyntaxEnabled: launch.launchOptions.v8NativeSyntaxEnabled,
-            launchArgs: launch.launchOptions.args,
-            selectedIndex: pages.length > 0 ? 0 : null,
-            currentUrl: currentPage?.url ?? null,
-            currentTitle: currentPage?.title ?? null,
-            totalPages: pages.length,
-            browserSessionOwners: claim?.totalOwners ?? 1,
-            status,
-          })
-          .json();
-      } catch (error) {
-        if (!this.shouldAttemptLinuxHeadfulFallback(launchRequest.headless, error)) {
-          throw error;
-        }
-        if (claimedLease && !claimedLease.alreadyOwned) {
-          this.deps.sessionCoordinator?.releaseBrowserLease(sessionId);
-        }
-        claimedLease = undefined;
-
-        const reason = error instanceof Error ? error.message : String(error);
-        logger.warn(`Headful launch failed on Linux, fallback to headless=true: ${reason}`);
-        await this.persistHeadlessEnv('true');
-        const launch = await this.deps.collector.launch({
-          ...launchRequest,
-          headless: true,
-        });
-        claimedLease = this.deps.sessionCoordinator?.claimBrowserLease(sessionId);
-        const { pages, claim, currentPage } = await this.finishLaunch(
-          'browser_launch_fallback',
-          sessionId,
-          claimedLease,
-        );
-        const fallbackStatus = await this.deps.collector.getStatus();
-
-        this.emitBrowserLaunched('launch');
-
-        return R.ok()
-          .merge({
-            driver: 'chrome',
-            message: 'Browser launched with Linux fallback (headless=true)',
-            launchAction: launch.action,
-            relaunchReason: launch.reason ?? null,
-            v8NativeSyntaxEnabled: launch.launchOptions.v8NativeSyntaxEnabled,
-            launchArgs: launch.launchOptions.args,
-            selectedIndex: pages.length > 0 ? 0 : null,
-            currentUrl: currentPage?.url ?? null,
-            currentTitle: currentPage?.title ?? null,
-            totalPages: pages.length,
-            browserSessionOwners: claim?.totalOwners ?? 1,
-            status: fallbackStatus,
-            fallback: {
-              applied: true,
-              reason:
-                'Headful browser is unavailable in current Linux runtime; switched to headless and updated .env',
-              newEnv: 'PUPPETEER_HEADLESS=true',
-            },
-          })
-          .json();
+  private async launchChromeWithFallback(
+    launchRequest: ChromeLaunchRequest,
+    sessionId: string,
+  ): Promise<ToolResponse> {
+    try {
+      return await this.launchChromeAttempt(launchRequest, sessionId, 'browser_launch');
+    } catch (error) {
+      if (!this.shouldAttemptLinuxHeadfulFallback(launchRequest.headless, error)) {
+        throw error;
       }
+
+      const reason = error instanceof Error ? error.message : String(error);
+      logger.warn(`Headful launch failed on Linux, fallback to headless=true: ${reason}`);
+      await this.persistHeadlessEnv('true');
+      return await this.launchChromeAttempt(
+        { ...launchRequest, headless: true },
+        sessionId,
+        'browser_launch_fallback',
+        {
+          reason:
+            'Headful browser is unavailable in current Linux runtime; switched to headless and updated .env',
+          newEnv: 'PUPPETEER_HEADLESS=true',
+        },
+      );
+    }
+  }
+
+  private async launchChromeAttempt(
+    launchRequest: ChromeLaunchRequest,
+    sessionId: string,
+    registrySyncTag: string,
+    fallback?: { reason: string; newEnv: string },
+  ): Promise<ToolResponse> {
+    const launch = await this.deps.collector.launch(launchRequest);
+    const claimedLease = this.deps.sessionCoordinator?.claimBrowserLease(sessionId);
+    try {
+      if (!fallback && launch.action === 'relaunched') {
+        this.markMonitoringContextChanged('browser_launch_relaunch');
+      }
+
+      // Auto-select the first tab so page_navigate / page_evaluate work immediately after launch.
+      const { pages, claim, currentPage } = await this.finishLaunch(
+        registrySyncTag,
+        sessionId,
+        claimedLease,
+      );
+      const status = await this.deps.collector.getStatus();
+
+      this.emitBrowserLaunched('launch');
+
+      const response = R.ok().merge({
+        driver: 'chrome',
+        message: fallback
+          ? 'Browser launched with Linux fallback (headless=true)'
+          : launch.action === 'relaunched'
+            ? 'Browser relaunched successfully'
+            : 'Browser launched successfully',
+        launchAction: launch.action,
+        relaunchReason: launch.reason ?? null,
+        v8NativeSyntaxEnabled: launch.launchOptions.v8NativeSyntaxEnabled,
+        launchArgs: launch.launchOptions.args,
+        selectedIndex: pages.length > 0 ? 0 : null,
+        currentUrl: currentPage?.url ?? null,
+        currentTitle: currentPage?.title ?? null,
+        totalPages: pages.length,
+        browserSessionOwners: claim?.totalOwners ?? 1,
+        status,
+      });
+      if (fallback) {
+        response.set('fallback', { applied: true, ...fallback });
+      }
+      return response.json();
     } catch (error) {
       if (claimedLease && !claimedLease.alreadyOwned) {
         this.deps.sessionCoordinator?.releaseBrowserLease(sessionId);
       }
-      return R.fail(error).json();
+      throw error;
     }
   }
 
